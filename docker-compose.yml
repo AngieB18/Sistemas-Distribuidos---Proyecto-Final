@@ -1,0 +1,147 @@
+services:  
+  # ========================
+  #  INFRASTRUCTURE SERVICES
+  # ========================
+
+  zookeeper:  # Coordinates Kafka cluster nodes - Coordina los nodos del clúster de Kafka
+    image: confluentinc/cp-zookeeper:7.5.0  # Uses Confluent’s Zookeeper image version 7.5.0 - Usa la imagen de Zookeeper de Confluent versión 7.5.0
+    container_name: zookeeper  # Sets container name as “zookeeper” - Asigna el nombre del contenedor como “zookeeper”
+    environment:  # Defines environment variables for Zookeeper - Define variables de entorno para Zookeeper
+      ZOOKEEPER_CLIENT_PORT: 2181  # Default client connection port - Puerto de conexión por defecto para clientes
+      ZOOKEEPER_TICK_TIME: 2000  # Basic time unit in milliseconds for Zookeeper - Unidad básica de tiempo en milisegundos para Zookeeper
+    ports:  # Maps container ports to host machine - Mapea los puertos del contenedor al host
+      - "2181:2181"  # Exposes port 2181 externally - Expone el puerto 2181 externamente
+    networks:  # Connects service to custom network - Conecta el servicio a la red personalizada
+      - sports_net  # Uses the “sports_net” network - Usa la red “sports_net”
+
+  kafka:  # Message broker that manages data streams - Intermediario de mensajes que maneja flujos de datos
+    image: confluentinc/cp-kafka:7.5.0  # Uses Kafka image version 7.5.0 - Usa la imagen de Kafka versión 7.5.0
+    container_name: kafka  # Sets container name as “kafka” - Asigna el nombre del contenedor como “kafka”
+    depends_on:  # Ensures Zookeeper starts before Kafka - Asegura que Zookeeper se inicie antes que Kafka
+      - zookeeper  # Dependency on Zookeeper - Dependencia de Zookeeper
+    ports:  # Exposes Kafka ports - Expone los puertos de Kafka
+      - "9092:9092"  # External access port - Puerto de acceso externo
+      - "29092:29092"  # Internal communication port - Puerto de comunicación interna
+    environment:  # Defines Kafka configuration - Define la configuración de Kafka
+      KAFKA_BROKER_ID: 1  # Unique ID for Kafka broker - ID único para el broker Kafka
+      KAFKA_ZOOKEEPER_CONNECT: zookeeper:2181  # Connection to Zookeeper - Conexión con Zookeeper
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: PLAINTEXT:PLAINTEXT,PLAINTEXT_INTERNAL:PLAINTEXT  # Defines communication protocols - Define los protocolos de comunicación
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:9092,PLAINTEXT_INTERNAL://kafka:29092  # Defines internal and external addresses - Define direcciones internas y externas
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT_INTERNAL  # Defines communication between brokers - Define la comunicación entre brokers
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1  # Number of replicas for offset topic - Número de réplicas para el tema de offset
+    networks:
+      - sports_net  # Connects Kafka to sports_net - Conecta Kafka a la red sports_net
+
+  rabbitmq:  # Message broker for queue-based messaging - Intermediario de mensajes basado en colas
+    image: rabbitmq:3-management  # Uses RabbitMQ image with management UI - Usa la imagen de RabbitMQ con interfaz de administración
+    container_name: rabbitmq  # Sets container name as “rabbitmq” - Asigna el nombre del contenedor como “rabbitmq”
+    ports:
+      - "5672:5672"  # Port for RabbitMQ connections - Puerto para conexiones de RabbitMQ
+      - "15672:15672"  # Port for management web UI - Puerto para la interfaz web de administración
+    environment:
+      RABBITMQ_DEFAULT_USER: guest  # Default username - Nombre de usuario por defecto
+      RABBITMQ_DEFAULT_PASS: guest  # Default password - Contraseña por defecto
+    networks:
+      - sports_net  # Connects RabbitMQ to sports_net - Conecta RabbitMQ a la red sports_net
+
+  # ========================
+  #  CUSTOM MICROSERVICES
+  # ========================
+
+  live_feed_producer:  # Sends live match events to Kafka - Envía eventos en vivo del partido a Kafka
+    build:
+      context: ./services/live_feed_producer  # Builds image from this folder - Construye la imagen desde esta carpeta
+    container_name: live_feed_producer  # Container name - Nombre del contenedor
+    depends_on:
+      - kafka  # Waits for Kafka to be ready - Espera que Kafka esté listo
+    environment:
+      KAFKA_BROKER: kafka:29092  # Kafka broker connection - Conexión al broker Kafka
+      TOPIC: match_events  # Kafka topic to publish events - Tema de Kafka donde se publican los eventos
+    networks:
+      - sports_net  # Connects to the shared network - Conecta a la red compartida
+
+  match_state_service:  # Processes match data and sends to RabbitMQ - Procesa datos del partido y los envía a RabbitMQ
+    build:
+      context: ./services/match_state_service  # Path to build the service - Ruta para construir el servicio
+    container_name: match_state_service  # Container name - Nombre del contenedor
+    depends_on:
+      - kafka  # Depends on Kafka - Depende de Kafka
+      - rabbitmq  # Depends on RabbitMQ - Depende de RabbitMQ
+    environment:
+      KAFKA_BROKER: kafka:29092  # Kafka connection - Conexión a Kafka
+      TOPIC: match_events  # Topic to consume messages - Tema para consumir mensajes
+      RABBITMQ_HOST: rabbitmq  # RabbitMQ host name - Nombre del host RabbitMQ
+      RABBITMQ_EXCHANGE_TOPIC: live_updates  # Topic exchange in RabbitMQ - Intercambio tipo “topic” en RabbitMQ
+      RABBITMQ_EXCHANGE_FANOUT: live_alerts  # Fanout exchange for alerts - Intercambio tipo “fanout” para alertas
+    networks:
+      - sports_net  # Connects to sports_net - Conecta a sports_net
+
+  dashboard_backend:  # Backend that updates the dashboard in real-time - Backend que actualiza el panel en tiempo real
+    build:
+      context: ./services/dashboard_backend  # Path to build service - Ruta para construir el servicio
+    container_name: dashboard_backend  # Container name - Nombre del contenedor
+    depends_on:
+      - rabbitmq  # Depends on RabbitMQ - Depende de RabbitMQ
+    environment:
+      RABBITMQ_HOST: rabbitmq  # RabbitMQ host - Host de RabbitMQ
+      RABBITMQ_EXCHANGE_TOPIC: live_updates  # Exchange for live updates - Intercambio para actualizaciones en vivo
+    networks:
+      - sports_net  # Connects to sports_net - Conecta a sports_net
+
+  notification_backend:  # Sends notifications based on alerts - Envía notificaciones basadas en alertas
+    build:
+      context: ./services/notification_backend  # Path to build service - Ruta para construir el servicio
+    container_name: notification_backend  # Container name - Nombre del contenedor
+    depends_on:
+      - rabbitmq  # Depends on RabbitMQ - Depende de RabbitMQ
+    environment:
+      RABBITMQ_HOST: rabbitmq  # RabbitMQ host - Host de RabbitMQ
+      RABBITMQ_EXCHANGE_FANOUT: live_alerts  # Fanout exchange for alerts - Intercambio tipo “fanout” para alertas
+    networks:
+      - sports_net  # Connects to sports_net - Conecta a sports_net
+
+  betting_suspension_service:  # Suspends bets based on Kafka events - Suspende apuestas según eventos de Kafka
+    build:
+      context:  ./services/betting_suspension_service  # Path to build service - Ruta para construir el servicio
+    container_name: betting_suspension_service  # Container name - Nombre del contenedor
+    depends_on:
+      - kafka  # Depends on Kafka - Depende de Kafka
+      - rabbitmq  # Depends on RabbitMQ - Depende de RabbitMQ
+    environment:
+      KAFKA_BROKER: kafka:29092  # Kafka connection - Conexión a Kafka
+      TOPIC: match_events  # Topic to consume events - Tema para consumir eventos
+      RABBITMQ_HOST: rabbitmq  # RabbitMQ host - Host de RabbitMQ
+      RABBITMQ_QUEUE: betting_commands  # Queue to send betting commands - Cola donde se envían comandos de apuestas
+    networks:
+      - sports_net  # Connects to sports_net - Conecta a sports_net
+
+  betting_worker:  # Executes commands received from RabbitMQ - Ejecuta comandos recibidos desde RabbitMQ
+    build:
+      context: ./services/betting_worker  # Path to build service - Ruta para construir el servicio
+    container_name: betting_worker  # Container name - Nombre del contenedor
+    depends_on:
+      - rabbitmq  # Depends on RabbitMQ - Depende de RabbitMQ
+    environment:
+      RABBITMQ_HOST: rabbitmq  # RabbitMQ host - Host de RabbitMQ
+      RABBITMQ_QUEUE: betting_commands  # Queue to consume commands - Cola donde consume los comandos
+    networks:
+      - sports_net  # Connects to sports_net - Conecta a sports_net
+
+  historical_archiver:  # Stores past match data from Kafka - Guarda datos históricos de los partidos desde Kafka
+    build:
+      context: ./services/historical_archiver  # Path to build service - Ruta para construir el servicio
+    container_name: historical_archiver  # Container name - Nombre del contenedor
+    depends_on:
+      - kafka  # Depends on Kafka - Depende de Kafka
+    environment:
+      KAFKA_BROKER: kafka:29092  # Kafka broker connection - Conexión con el broker de Kafka
+      TOPIC: match_events  # Topic to read events from - Tema desde el que se leen los eventos
+    networks:
+      - sports_net  # Connects to sports_net - Conecta a sports_net
+
+# ========================
+# NETWORK CONFIGURATION
+# ========================
+networks:
+  sports_net:  # Defines custom Docker network - Define una red personalizada de Docker
+    driver: bridge  # Uses the bridge driver for isolation - Usa el driver bridge para aislamiento

@@ -1,0 +1,5 @@
+__pycache__      # Python cache directory - Carpeta de caché de Python
+*.pyc            # Compiled Python files - Archivos compilados de Python
+*.log            # Log files - Archivos de registro
+*.md             # Markdown documentation files - Archivos de documentación Markdown
+tests/           # Test folder - Carpeta de pruebas
